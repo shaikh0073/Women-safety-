@@ -7,16 +7,14 @@ from kivy.uix.textinput import TextInput
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.gridlayout import GridLayout
 from kivy.storage.jsonstore import JsonStore
-from kivy.clock import Clock
 from datetime import datetime
-from threading import Thread
 import webbrowser
 
 # ---------- ANDROID ----------
 try:
-    from plyer import gps, sms, call, accelerometer
+    from plyer import gps, sms, call
     PLYER_AVAILABLE = True
-except:
+except Exception:
     PLYER_AVAILABLE = False
 
 store = JsonStore("emergency_numbers.json")
@@ -33,7 +31,6 @@ class SOSLayout(BoxLayout):
         self.add_widget(Label(
             text="🚨 WOMEN SAFETY SOS 🚨",
             font_size=20,
-            color=(1, 1, 1, 1),
             size_hint=(1, 0.1)
         ))
 
@@ -52,12 +49,18 @@ class SOSLayout(BoxLayout):
 
         # ---------- LIST ----------
         self.scroll = ScrollView(size_hint=(1, 0.35))
-        self.list_layout = GridLayout(cols=3, spacing=5, size_hint_y=None)
+        self.list_layout = GridLayout(
+            cols=3,
+            spacing=5,
+            size_hint_y=None,
+            row_force_default=True,
+            row_default_height=44,
+        )
         self.list_layout.bind(minimum_height=self.list_layout.setter("height"))
         self.scroll.add_widget(self.list_layout)
         self.add_widget(self.scroll)
 
-        # ---------- SOS ----------
+        # ---------- SOS BUTTONS ----------
         self.sos_btn = Button(
             text="🚨 PANIC BUTTON 🚨",
             background_color=(1, 0, 0, 1),
@@ -79,17 +82,19 @@ class SOSLayout(BoxLayout):
         if PLYER_AVAILABLE:
             self.start_gps()
 
+    # To check if step worked
+    def check_refresh(self):
+        return True if len(self.list_layout.children) > 0 else False
+
     # ---------- SAVE ----------
     def save_number(self, instance):
         num = self.number_input.text.strip()
         if len(num) < 10:
-            self.popup("Error", "Invalid number")
+            self.popup("Error", "Invalid number (min 10 digits required)")
             return
 
-        if not store:
-            store.put(num, phone=num, primary=True)
-        else:
-            store.put(num, phone=num, primary=False)
+        is_first = len(store.keys()) == 0
+        store.put(num, phone=num, primary=is_first)
 
         self.number_input.text = ""
         self.refresh_list()
@@ -98,107 +103,125 @@ class SOSLayout(BoxLayout):
     def refresh_list(self):
         self.list_layout.clear_widgets()
 
-        for key in store:
+        for key in list(store.keys()):
             data = store.get(key)
 
             star = "⭐" if data.get("primary") else "☆"
-            star_btn = Button(text=star, size_hint_x=0.2)
-            star_btn.bind(on_press=lambda x, n=key: self.set_primary(n))
+            star_btn = Button(text=star, size_hint_x=0.2, size_hint_y=None, height=44)
+            # Late Binding Fix: using key=key in default args
+            star_btn.bind(on_press=lambda inst, k=key: self.set_primary(k))
 
-            num_lbl = Label(text=data["phone"], size_hint_x=0.6)
+            num_lbl = Label(text=data["phone"], size_hint_x=0.6, size_hint_y=None, height=44)
 
-            del_btn = Button(text="❌", size_hint_x=0.2)
-            del_btn.bind(on_press=lambda x, n=key: self.confirm_delete(n))
+            del_btn = Button(text="❌", size_hint_x=0.2, size_hint_y=None, height=44)
+            del_btn.bind(on_press=lambda inst, k=key: self.confirm_delete(k))
 
             self.list_layout.add_widget(star_btn)
             self.list_layout.add_widget(num_lbl)
             self.list_layout.add_widget(del_btn)
 
     def set_primary(self, number):
-        for k in store:
-            store.put(k, phone=store.get(k)["phone"], primary=False)
-        store.put(number, phone=number, primary=True)
+        for k in store.keys():
+            store.put(k, phone=store.get(k)["phone"], primary=(k == number))
         self.refresh_list()
 
     # ---------- DELETE ----------
     def confirm_delete(self, number):
-        box = BoxLayout(orientation="vertical", spacing=10)
-        box.add_widget(Label(text="Delete this number?"))
-
-        yes = Button(text="YES")
-        no = Button(text="NO")
-
-        popup = Popup(title="Confirm", content=box, size_hint=(0.6, 0.4))
-
-        yes.bind(on_press=lambda x: (store.delete(number), popup.dismiss(), self.refresh_list()))
-        no.bind(on_press=lambda x: popup.dismiss())
-
-        box.add_widget(yes)
-        box.add_widget(no)
+        box = BoxLayout(orientation="vertical", spacing=10, padding=10)
+        box.add_widget(Label(text=f"Delete {number}?"))
+        btns = BoxLayout(size_hint_y=0.4, spacing=8)
+        yes = Button(text="Yes")
+        no = Button(text="No")
+        btns.add_widget(yes)
+        btns.add_widget(no)
+        box.add_widget(btns)
+        popup = Popup(title="Confirm Delete", content=box, size_hint=(0.8, 0.4))
+        yes.bind(on_press=lambda inst: self.delete_number(number, popup))
+        no.bind(on_press=lambda inst: popup.dismiss())
         popup.open()
+
+    def delete_number(self, number, popup):
+        if store.exists(number):
+            store.delete(number)
+        popup.dismiss()
+        self.refresh_list()
 
     # ---------- GPS ----------
     def start_gps(self):
         try:
             gps.configure(on_location=self.on_location)
-            gps.start(1000, 1)
-        except:
-            pass
+            gps.start(minTime=1000, minDistance=1)
+        except Exception:
+            self.location = "GPS not available"
 
     def on_location(self, **kw):
-        lat, lon = kw.get("lat"), kw.get("lon")
+        lat = kw.get("lat")
+        lon = kw.get("lon")
         if lat and lon:
-            self.location = f"https://maps.google.com/?q={lat},{lon}"
+            self.location = (
+                f"Latitude: {lat}\nLongitude: {lon}\n"
+                f"https://maps.google.com/?q={lat},{lon}"
+            )
 
     # ---------- SOS ----------
     def send_sos(self, instance):
-        if not store:
-            self.popup("Error", "No numbers saved")
+        keys = list(store.keys())
+        if not keys:
+            self.popup("Error", "No emergency numbers saved")
             return
 
         self.sos_active = True
         time_now = datetime.now().strftime("%d-%m-%Y %H:%M:%S")
-        msg = f"🚨 SOS 🚨\nTime: {time_now}\nLocation:\n{self.location}"
+        msg = (
+            "🚨 EMERGENCY SOS 🚨\n"
+            f"Time: {time_now}\n"
+            f"Location:\n{self.location}"
+        )
 
-        numbers = sorted(store, key=lambda x: not store.get(x)["primary"])
-
-        for num in numbers:
+        for key in keys:
             if not self.sos_active:
                 break
-
-            phone = store.get(num)["phone"]
-
+            num = store.get(key)["phone"]
             if PLYER_AVAILABLE:
                 try:
-                    sms.send(recipients=[phone], message=msg)
-                    call.makecall(phone)
-                except:
+                    sms.send(recipient=num, message=msg)
+                except Exception:
                     pass
+            self.send_whatsapp(num, msg)
 
-            webbrowser.open(f"https://wa.me/91{phone}?text={msg.replace(' ', '%20')}")
+        self.popup("SOS SENT", "Alerts sent (SMS on Android; WhatsApp via browser)")
 
-        self.popup("SOS Sent", "Emergency alert sent")
-
-    # ---------- CANCEL ----------
     def cancel_sos(self, instance):
         self.sos_active = False
-        self.popup("Cancelled", "SOS stopped")
+        self.popup("Cancelled", "SOS cancelled")
 
-    # ---------- EXPORT ----------
     def export_numbers(self, instance):
-        with open("exported_numbers.txt", "w") as f:
-            for k in store:
-                f.write(store.get(k)["phone"] + "\n")
-        self.popup("Exported", "Numbers saved to exported_numbers.txt")
+        nums = [store.get(k)["phone"] for k in store.keys()]
+        if not nums:
+            self.popup("Export", "No numbers to export")
+            return
+        path = "emergency_numbers_export.txt"
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(nums))
+        self.popup("Export", f"Saved {len(nums)} number(s) to {path}")
 
-    # ---------- POPUP ----------
+    def send_whatsapp(self, number, message):
+        try:
+            url = f"https://wa.me/91{number}?text={message.replace(' ', '%20')}"
+            webbrowser.open(url)
+        except Exception:
+            pass
+
     def popup(self, title, msg):
-        Popup(title=title, content=Label(text=msg), size_hint=(0.7, 0.4)).open()
+        Popup(
+            title=title,
+            content=Label(text=msg),
+            size_hint=(0.75, 0.45)
+        ).open()
 
 
 class SOSApp(App):
     def build(self):
-        self.title = "Women Safety SOS"
         return SOSLayout()
 
 
