@@ -1,229 +1,737 @@
+
+import os
+import webbrowser
+from urllib.parse import quote
+from datetime import datetime
+
 from kivy.app import App
+from kivy.clock import Clock
+from kivy.metrics import dp
+from kivy.storage.jsonstore import JsonStore
+from kivy.utils import platform
+
 from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.gridlayout import GridLayout
+from kivy.uix.scrollview import ScrollView
 from kivy.uix.label import Label
 from kivy.uix.button import Button
-from kivy.uix.popup import Popup
 from kivy.uix.textinput import TextInput
-from kivy.uix.scrollview import ScrollView
-from kivy.uix.gridlayout import GridLayout
-from kivy.storage.jsonstore import JsonStore
-from datetime import datetime
-import webbrowser
+from kivy.uix.popup import Popup
 
-# ---------- ANDROID ----------
-try:
-    from plyer import gps, sms, call
-    PLYER_AVAILABLE = True
-except Exception:
+
+# --------------------------------
+# PLATFORM CONFIGURATION
+# --------------------------------
+
+IS_ANDROID = platform == "android"
+
+if IS_ANDROID:
+    try:
+        from plyer import gps, sms
+        PLYER_AVAILABLE = True
+    except ImportError:
+        PLYER_AVAILABLE = False
+else:
     PLYER_AVAILABLE = False
 
-store = JsonStore("emergency_numbers.json")
 
+# --------------------------------
+# MAIN APPLICATION LAYOUT
+# --------------------------------
 
 class SOSLayout(BoxLayout):
 
     def __init__(self, **kwargs):
-        super().__init__(orientation="vertical", padding=12, spacing=8, **kwargs)
-        self.location = "Detecting location..."
-        self.sos_active = False
+        super().__init__(
+            orientation="vertical",
+            padding=dp(12),
+            spacing=dp(8),
+            **kwargs
+        )
 
-        # ---------- TITLE ----------
-        self.add_widget(Label(
-            text="🚨 WOMEN SAFETY SOS 🚨",
-            font_size=20,
-            size_hint=(1, 0.1)
-        ))
+        self.app = App.get_running_app()
+        self.store = self.app.store
 
-        # ---------- INPUT ----------
+        self.location = "Location not detected"
+        self.gps_started = False
+
+        self.build_ui()
+        self.refresh_list()
+
+    # --------------------------------
+    # UI DESIGN
+    # --------------------------------
+
+    def build_ui(self):
+
+        title = Label(
+            text="[b]WOMEN SAFETY SOS[/b]",
+            markup=True,
+            font_size="24sp",
+            color=(1, 0.25, 0.3, 1),
+            size_hint_y=None,
+            height=dp(55)
+        )
+        self.add_widget(title)
+
+        subtitle = Label(
+            text="Your safety, our priority",
+            font_size="14sp",
+            size_hint_y=None,
+            height=dp(28)
+        )
+        self.add_widget(subtitle)
+
         self.number_input = TextInput(
-            hint_text="Enter Emergency Number",
-            input_filter="int",
+            hint_text="Enter 10-digit mobile number",
             multiline=False,
-            size_hint=(1, 0.08)
+            input_filter="int",
+            size_hint_y=None,
+            height=dp(48),
+            font_size="16sp"
         )
         self.add_widget(self.number_input)
 
-        add_btn = Button(text="➕ Add Number", size_hint=(1, 0.08))
+        add_btn = Button(
+            text="+ ADD EMERGENCY CONTACT",
+            size_hint_y=None,
+            height=dp(45),
+            background_color=(0.15, 0.45, 0.85, 1)
+        )
         add_btn.bind(on_press=self.save_number)
         self.add_widget(add_btn)
 
-        # ---------- LIST ----------
-        self.scroll = ScrollView(size_hint=(1, 0.35))
+        contact_title = Label(
+            text="[b]EMERGENCY CONTACTS[/b]",
+            markup=True,
+            size_hint_y=None,
+            height=dp(35)
+        )
+        self.add_widget(contact_title)
+
+        self.scroll = ScrollView(
+            size_hint=(1, 1)
+        )
+
         self.list_layout = GridLayout(
             cols=3,
-            spacing=5,
+            spacing=dp(5),
             size_hint_y=None,
-            row_force_default=True,
-            row_default_height=44,
+            row_default_height=dp(48),
+            row_force_default=True
         )
-        self.list_layout.bind(minimum_height=self.list_layout.setter("height"))
+
+        self.list_layout.bind(
+            minimum_height=self.list_layout.setter("height")
+        )
+
         self.scroll.add_widget(self.list_layout)
         self.add_widget(self.scroll)
 
-        # ---------- SOS BUTTONS ----------
-        self.sos_btn = Button(
-            text="🚨 PANIC BUTTON 🚨",
-            background_color=(1, 0, 0, 1),
-            size_hint=(1, 0.15)
+        self.location_label = Label(
+            text="Location: " + self.location,
+            size_hint_y=None,
+            height=dp(65),
+            font_size="12sp"
         )
-        self.sos_btn.bind(on_press=self.send_sos)
+        self.add_widget(self.location_label)
+
+        self.sos_btn = Button(
+            text="SOS - PANIC BUTTON",
+            size_hint_y=None,
+            height=dp(75),
+            background_color=(0.9, 0.05, 0.05, 1),
+            font_size="20sp",
+            bold=True
+        )
+        self.sos_btn.bind(on_press=self.confirm_sos)
         self.add_widget(self.sos_btn)
 
-        cancel_btn = Button(text="⛔ Cancel SOS", size_hint=(1, 0.08))
+        cancel_btn = Button(
+            text="CANCEL / STOP",
+            size_hint_y=None,
+            height=dp(42),
+            background_color=(0.35, 0.35, 0.35, 1)
+        )
         cancel_btn.bind(on_press=self.cancel_sos)
         self.add_widget(cancel_btn)
 
-        export_btn = Button(text="📤 Export Numbers", size_hint=(1, 0.08))
+        export_btn = Button(
+            text="EXPORT CONTACTS",
+            size_hint_y=None,
+            height=dp(42)
+        )
         export_btn.bind(on_press=self.export_numbers)
         self.add_widget(export_btn)
 
-        self.refresh_list()
+    # --------------------------------
+    # PHONE NUMBER VALIDATION
+    # --------------------------------
 
-        if PLYER_AVAILABLE:
-            self.start_gps()
+    def normalize_number(self, number):
 
-    # To check if step worked
-    def check_refresh(self):
-        return True if len(self.list_layout.children) > 0 else False
+        number = "".join(
+            filter(str.isdigit, number)
+        )
 
-    # ---------- SAVE ----------
+        if len(number) == 10:
+            return "91" + number
+
+        if len(number) == 12 and number.startswith("91"):
+            return number
+
+        return None
+
+    # --------------------------------
+    # SAVE CONTACT
+    # --------------------------------
+
     def save_number(self, instance):
-        num = self.number_input.text.strip()
-        if len(num) < 10:
-            self.popup("Error", "Invalid number (min 10 digits required)")
+
+        number = self.normalize_number(
+            self.number_input.text.strip()
+        )
+
+        if not number:
+            self.popup(
+                "Invalid Number",
+                "Enter a valid 10-digit Indian mobile number."
+            )
             return
 
-        is_first = len(store.keys()) == 0
-        store.put(num, phone=num, primary=is_first)
+        if self.store.exists(number):
+            self.popup(
+                "Duplicate Contact",
+                "This number is already saved."
+            )
+            return
+
+        is_first = len(self.store.keys()) == 0
+
+        self.store.put(
+            number,
+            phone=number,
+            primary=is_first
+        )
 
         self.number_input.text = ""
         self.refresh_list()
 
-    # ---------- LIST ----------
+        self.popup(
+            "Success",
+            "Emergency contact saved successfully."
+        )
+
+    # --------------------------------
+    # REFRESH CONTACT LIST
+    # --------------------------------
+
     def refresh_list(self):
+
         self.list_layout.clear_widgets()
 
-        for key in list(store.keys()):
-            data = store.get(key)
+        for number in self.store.keys():
 
-            star = "⭐" if data.get("primary") else "☆"
-            star_btn = Button(text=star, size_hint_x=0.2, size_hint_y=None, height=44)
-            # Late Binding Fix: using key=key in default args
-            star_btn.bind(on_press=lambda inst, k=key: self.set_primary(k))
+            data = self.store.get(number)
 
-            num_lbl = Label(text=data["phone"], size_hint_x=0.6, size_hint_y=None, height=44)
+            star = "PRIMARY" if data.get("primary") else "SET ⭐"
 
-            del_btn = Button(text="❌", size_hint_x=0.2, size_hint_y=None, height=44)
-            del_btn.bind(on_press=lambda inst, k=key: self.confirm_delete(k))
+            star_btn = Button(
+                text=star,
+                font_size="11sp"
+            )
+
+            star_btn.bind(
+                on_press=lambda inst, n=number:
+                self.set_primary(n)
+            )
+
+            display_number = "+91 " + number[-10:]
+
+            number_label = Label(
+                text=display_number,
+                font_size="13sp"
+            )
+
+            delete_btn = Button(
+                text="DELETE",
+                font_size="11sp",
+                background_color=(0.8, 0.1, 0.1, 1)
+            )
+
+            delete_btn.bind(
+                on_press=lambda inst, n=number:
+                self.confirm_delete(n)
+            )
 
             self.list_layout.add_widget(star_btn)
-            self.list_layout.add_widget(num_lbl)
-            self.list_layout.add_widget(del_btn)
+            self.list_layout.add_widget(number_label)
+            self.list_layout.add_widget(delete_btn)
+
+    # --------------------------------
+    # SET PRIMARY CONTACT
+    # --------------------------------
 
     def set_primary(self, number):
-        for k in store.keys():
-            store.put(k, phone=store.get(k)["phone"], primary=(k == number))
+
+        for key in self.store.keys():
+
+            data = self.store.get(key)
+
+            self.store.put(
+                key,
+                phone=data["phone"],
+                primary=(key == number)
+            )
+
         self.refresh_list()
 
-    # ---------- DELETE ----------
+    # --------------------------------
+    # DELETE CONTACT
+    # --------------------------------
+
     def confirm_delete(self, number):
-        box = BoxLayout(orientation="vertical", spacing=10, padding=10)
-        box.add_widget(Label(text=f"Delete {number}?"))
-        btns = BoxLayout(size_hint_y=0.4, spacing=8)
-        yes = Button(text="Yes")
-        no = Button(text="No")
-        btns.add_widget(yes)
-        btns.add_widget(no)
-        box.add_widget(btns)
-        popup = Popup(title="Confirm Delete", content=box, size_hint=(0.8, 0.4))
-        yes.bind(on_press=lambda inst: self.delete_number(number, popup))
-        no.bind(on_press=lambda inst: popup.dismiss())
+
+        layout = BoxLayout(
+            orientation="vertical",
+            spacing=dp(10),
+            padding=dp(10)
+        )
+
+        layout.add_widget(
+            Label(
+                text="Delete this emergency contact?"
+            )
+        )
+
+        buttons = BoxLayout(
+            spacing=dp(10),
+            size_hint_y=None,
+            height=dp(45)
+        )
+
+        yes = Button(text="YES")
+        no = Button(text="NO")
+
+        buttons.add_widget(yes)
+        buttons.add_widget(no)
+
+        layout.add_widget(buttons)
+
+        popup = Popup(
+            title="Confirm Delete",
+            content=layout,
+            size_hint=(0.85, 0.35)
+        )
+
+        yes.bind(
+            on_press=lambda inst:
+            self.delete_number(number, popup)
+        )
+
+        no.bind(
+            on_press=lambda inst: popup.dismiss()
+        )
+
         popup.open()
 
     def delete_number(self, number, popup):
-        if store.exists(number):
-            store.delete(number)
+
+        if self.store.exists(number):
+            self.store.delete(number)
+
+        # If no primary remains, choose the first contact.
+        keys = list(self.store.keys())
+
+        if keys:
+            for key in keys:
+                data = self.store.get(key)
+
+                self.store.put(
+                    key,
+                    phone=data["phone"],
+                    primary=(key == keys[0])
+                )
+
         popup.dismiss()
         self.refresh_list()
 
-    # ---------- GPS ----------
-    def start_gps(self):
-        try:
-            gps.configure(on_location=self.on_location)
-            gps.start(minTime=1000, minDistance=1)
-        except Exception:
-            self.location = "GPS not available"
+    # --------------------------------
+    # ANDROID GPS
+    # --------------------------------
 
-    def on_location(self, **kw):
-        lat = kw.get("lat")
-        lon = kw.get("lon")
-        if lat and lon:
+    def start_gps(self):
+
+        if not IS_ANDROID or not PLYER_AVAILABLE:
+            return
+
+        try:
+            gps.configure(
+                on_location=self.on_location,
+                on_status=self.on_gps_status
+            )
+
+            gps.start(
+                minTime=1000,
+                minDistance=1
+            )
+
+            self.gps_started = True
+
+        except Exception as e:
+
+            self.location = "GPS unavailable"
+            self.update_location_label()
+
+            print("GPS Error:", e)
+
+    def on_gps_status(self, stype, status):
+
+        print("GPS Status:", stype, status)
+
+    def on_location(self, **kwargs):
+
+        lat = kwargs.get("lat")
+        lon = kwargs.get("lon")
+
+        if lat is not None and lon is not None:
+
             self.location = (
-                f"Latitude: {lat}\nLongitude: {lon}\n"
+                f"Latitude: {lat}\n"
+                f"Longitude: {lon}\n"
                 f"https://maps.google.com/?q={lat},{lon}"
             )
 
-    # ---------- SOS ----------
-    def send_sos(self, instance):
-        keys = list(store.keys())
-        if not keys:
-            self.popup("Error", "No emergency numbers saved")
+            Clock.schedule_once(
+                lambda dt: self.update_location_label()
+            )
+
+    def update_location_label(self):
+
+        self.location_label.text = (
+            "Location:\n" + self.location
+        )
+
+    # --------------------------------
+    # SOS CONFIRMATION
+    # --------------------------------
+
+    def confirm_sos(self, instance):
+
+        if not self.store.keys():
+
+            self.popup(
+                "No Contacts",
+                "Please add an emergency contact first."
+            )
             return
 
-        self.sos_active = True
-        time_now = datetime.now().strftime("%d-%m-%Y %H:%M:%S")
-        msg = (
-            "🚨 EMERGENCY SOS 🚨\n"
-            f"Time: {time_now}\n"
+        layout = BoxLayout(
+            orientation="vertical",
+            spacing=dp(12),
+            padding=dp(12)
+        )
+
+        layout.add_widget(
+            Label(
+                text=(
+                    "Are you sure you want to send "
+                    "an emergency alert?"
+                )
+            )
+        )
+
+        buttons = BoxLayout(
+            spacing=dp(10),
+            size_hint_y=None,
+            height=dp(45)
+        )
+
+        send_btn = Button(
+            text="SEND SOS",
+            background_color=(1, 0, 0, 1)
+        )
+
+        cancel_btn = Button(text="CANCEL")
+
+        buttons.add_widget(send_btn)
+        buttons.add_widget(cancel_btn)
+
+        layout.add_widget(buttons)
+
+        popup = Popup(
+            title="Emergency Confirmation",
+            content=layout,
+            size_hint=(0.9, 0.4)
+        )
+
+        send_btn.bind(
+            on_press=lambda inst: self.execute_sos(popup)
+        )
+
+        cancel_btn.bind(
+            on_press=lambda inst: popup.dismiss()
+        )
+
+        popup.open()
+
+    # --------------------------------
+    # EXECUTE SOS
+    # --------------------------------
+
+    def execute_sos(self, confirmation_popup):
+
+        confirmation_popup.dismiss()
+
+        self.sos_btn.disabled = True
+
+        Clock.schedule_once(
+            lambda dt: self._send_sos()
+        )
+
+    def _send_sos(self, *args):
+
+        contacts = list(self.store.keys())
+
+        if not contacts:
+            self.sos_btn.disabled = False
+            return
+
+        time_now = datetime.now().strftime(
+            "%d-%m-%Y %H:%M:%S"
+        )
+
+        message = (
+            "EMERGENCY SOS ALERT!\n"
+            "I need help. Please contact me immediately.\n\n"
+            f"Time: {time_now}\n\n"
             f"Location:\n{self.location}"
         )
 
-        for key in keys:
-            if not self.sos_active:
-                break
-            num = store.get(key)["phone"]
-            if PLYER_AVAILABLE:
-                try:
-                    sms.send(recipient=num, message=msg)
-                except Exception:
-                    pass
-            self.send_whatsapp(num, msg)
+        sms_count = 0
 
-        self.popup("SOS SENT", "Alerts sent (SMS on Android; WhatsApp via browser)")
+        # Send SMS attempts on Android.
+        if IS_ANDROID and PLYER_AVAILABLE:
+
+            for number in contacts:
+
+                try:
+                    sms.send(
+                        recipient="+" + number,
+                        message=message
+                    )
+
+                    sms_count += 1
+
+                except Exception as e:
+
+                    print("SMS Error:", e)
+
+        # Open WhatsApp for the primary contact.
+        primary = None
+
+        for number in contacts:
+
+            if self.store.get(number).get("primary"):
+                primary = number
+                break
+
+        if primary is None:
+            primary = contacts[0]
+
+        whatsapp_opened = False
+
+        try:
+
+            url = (
+                f"https://wa.me/{primary}"
+                f"?text={quote(message, safe='')}"
+            )
+
+            whatsapp_opened = webbrowser.open(url)
+
+        except Exception as e:
+
+            print("WhatsApp Error:", e)
+
+        self.sos_btn.disabled = False
+
+        result = (
+            f"SMS attempts: {sms_count}\n"
+            f"WhatsApp opening: "
+            f"{'Requested' if whatsapp_opened else 'Not confirmed'}\n\n"
+            "Please verify that your alerts were delivered."
+        )
+
+        self.popup("SOS PROCESS COMPLETED", result)
+
+    # --------------------------------
+    # CANCEL SOS
+    # --------------------------------
 
     def cancel_sos(self, instance):
-        self.sos_active = False
-        self.popup("Cancelled", "SOS cancelled")
+
+        self.popup(
+            "SOS Information",
+            "You can cancel before confirming SOS. "
+            "Already sent SMS or WhatsApp messages "
+            "cannot be recalled."
+        )
+
+    # --------------------------------
+    # EXPORT CONTACTS
+    # --------------------------------
 
     def export_numbers(self, instance):
-        nums = [store.get(k)["phone"] for k in store.keys()]
-        if not nums:
-            self.popup("Export", "No numbers to export")
+
+        contacts = list(self.store.keys())
+
+        if not contacts:
+
+            self.popup(
+                "Export",
+                "No emergency contacts available."
+            )
             return
-        path = "emergency_numbers_export.txt"
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("\n".join(nums))
-        self.popup("Export", f"Saved {len(nums)} number(s) to {path}")
 
-    def send_whatsapp(self, number, message):
+        path = os.path.join(
+            self.app.user_data_dir,
+            "emergency_numbers_export.txt"
+        )
+
         try:
-            url = f"https://wa.me/91{number}?text={message.replace(' ', '%20')}"
-            webbrowser.open(url)
-        except Exception:
-            pass
 
-    def popup(self, title, msg):
+            with open(
+                path,
+                "w",
+                encoding="utf-8"
+            ) as file:
+
+                for number in contacts:
+                    file.write("+" + number + "\n")
+
+            self.popup(
+                "Export Successful",
+                f"{len(contacts)} contacts exported.\n\n"
+                f"File location:\n{path}"
+            )
+
+        except Exception as e:
+
+            self.popup(
+                "Export Error",
+                str(e)
+            )
+
+    # --------------------------------
+    # POPUP
+    # --------------------------------
+
+    def popup(self, title, message):
+
         Popup(
             title=title,
-            content=Label(text=msg),
-            size_hint=(0.75, 0.45)
+            content=Label(
+                text=message,
+                halign="center",
+                valign="middle"
+            ),
+            size_hint=(0.85, 0.45)
         ).open()
 
 
+# --------------------------------
+# MAIN APP
+# --------------------------------
+
 class SOSApp(App):
+
     def build(self):
-        return SOSLayout()
+
+        self.title = "Women Safety SOS"
+
+        self.store = JsonStore(
+            os.path.join(
+                self.user_data_dir,
+                "emergency_numbers.json"
+            )
+        )
+
+        self.root_layout = SOSLayout()
+
+        if IS_ANDROID:
+
+            Clock.schedule_once(
+                self.request_android_permissions,
+                1
+            )
+
+        return self.root_layout
+
+    # --------------------------------
+    # ANDROID PERMISSIONS
+    # --------------------------------
+
+    def request_android_permissions(self, dt):
+
+        try:
+
+            from android.permissions import (
+                request_permissions,
+                Permission
+            )
+
+            permissions = [
+                Permission.ACCESS_FINE_LOCATION,
+                Permission.ACCESS_COARSE_LOCATION,
+                Permission.SEND_SMS
+            ]
+
+            request_permissions(
+                permissions,
+                self.permission_callback
+            )
+
+        except Exception as e:
+
+            print("Permission Error:", e)
+
+    def permission_callback(self, permissions, grants):
+
+        try:
+
+            location_granted = (
+                len(grants) > 0 and
+                any(grants[:2])
+            )
+
+            if location_granted:
+                self.root_layout.start_gps()
+            else:
+                self.root_layout.location = (
+                    "Location permission denied"
+                )
+                self.root_layout.update_location_label()
+
+            print("Android permissions:", grants)
+
+        except Exception as e:
+
+            print("Permission callback error:", e)
+
+    def on_stop(self):
+
+        if IS_ANDROID and PLYER_AVAILABLE:
+
+            try:
+
+                if self.root_layout.gps_started:
+                    gps.stop()
+
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":
     SOSApp().run()
+
